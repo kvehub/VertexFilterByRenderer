@@ -8,20 +8,22 @@ using nadena.dev.modular_avatar.core.editor;
 using nadena.dev.modular_avatar.core.vertex_filters;
 using nadena.dev.ndmf.preview;
 using UnityEngine;
+using Unity.Collections;
+using Unity.Jobs;
 
 namespace com.github.kvehub.vertex_filter_by_renderer.editor
 {
     /// <summary>
-    /// VertexFilterByRendererComponent に対応する IVertexFilter 実装。
+    /// VertexFilterByRendererComponent に対応する IVertexFilter / IMeshSelector 実装。
     ///
-    /// 「対象 Renderer と同じ SkinnedMeshRenderer/MeshRenderer が持つ全頂点を削除する」
-    /// というシンプルなフィルタです。
+    /// MA 1.17: IVertexFilter を実装し、頂点単位で MarkFilteredVertices を行う。
+    /// MA 1.18+: IMeshSelector を実装し、プリミティブ単位で MarkFilteredPrimitives を行う。
     ///
-    /// MA の VertexFilterRegistry は [ProvidesVertexFilter] 属性を持つクラスを
-    /// リフレクションで自動検出し、コンストラクタ (TComponent, ComputeContext) を呼び出します。
+    /// [ProvidesVertexFilter] 属性を持つクラスを VertexFilterRegistry がリフレクションで
+    /// 自動検出し、コンストラクタ (TComponent, ComputeContext) を呼び出します。
     /// </summary>
     [ProvidesVertexFilter(typeof(VertexFilterByRendererComponent))]
-    internal sealed class VertexFilterByRenderer : IVertexFilter
+    internal sealed class VertexFilterByRenderer : IMeshSelector
     {
         // --- フィルタの同一性判定に使うデータ ---
         private readonly bool _includeSubRenderers;
@@ -40,15 +42,10 @@ namespace com.github.kvehub.vertex_filter_by_renderer.editor
             _targetRendererInstanceIds = ResolveTargetRenderers(component, context);
         }
 
-        // ---- IVertexFilter ----
+        // ---- 対象 Renderer かどうかの判定ヘルパー ----
 
-        /// <summary>
-        /// 対象 Renderer に属する全頂点を filtered[i] = true にする。
-        /// _invert が true の場合は逆に、対象外頂点を true にする。
-        /// </summary>
-        public void MarkFilteredVertices(Renderer renderer, Mesh mesh, bool[] filtered)
+        private bool IsTargetRenderer(Renderer renderer)
         {
-            // 現在処理中の renderer が対象集合に含まれるかを確認
             var rendererToCheck = renderer;
 
             // NDMF プレビューでは proxy オブジェクトが使われるため元の GameObject を取得
@@ -59,28 +56,19 @@ namespace com.github.kvehub.vertex_filter_by_renderer.editor
             }
 
             bool isTarget = _targetRendererInstanceIds.Contains(rendererToCheck.GetInstanceID());
-
-            // _invert = false: 対象 Renderer の全頂点を削除 (true にする)
-            // _invert = true : 対象外 Renderer の全頂点を削除 (true にする)
-            bool shouldMark = _invert ? !isTarget : isTarget;
-
-            if (!shouldMark) return;
-
-            // 対象の場合は全頂点を mark
-            for (int i = 0; i < filtered.Length; i++)
-            {
-                filtered[i] = true;
-            }
+            return _invert ? !isTarget : isTarget;
         }
+
+        // ---- Observe ----
 
         public void Observe(ComputeContext context)
         {
-            // ComputeContext への変更監視は既にコンストラクタで登録済み
+            // コンストラクタで登録済み
         }
 
-        // ---- Equals / GetHashCode (IVertexFilter 必須) ----
+        // ===== MA 1.18+ : IMeshSelector =====
 
-        public bool Equals(IVertexFilter? other)
+        public bool Equals(IMeshSelector? other)
         {
             if (other is not VertexFilterByRenderer o) return false;
             if (o._includeSubRenderers != _includeSubRenderers) return false;
@@ -93,7 +81,49 @@ namespace com.github.kvehub.vertex_filter_by_renderer.editor
             return true;
         }
 
-        public override bool Equals(object? obj) => Equals(obj as IVertexFilter);
+        public JobHandle MarkFilteredPrimitives(MeshSelectorJob job, int submesh, NativeSlice<bool> selectedPrimitives)
+        {
+            if (!IsTargetRenderer(job.ReferenceRenderer))
+                return default;
+
+            // 全プリミティブをマーク
+            return job.MarkPrimitivesFromVertexIndices(
+                this,
+                () =>
+                {
+                    var mesh = job.OriginalMesh;
+                    var vertexMask = new NativeArray<bool>(mesh.vertexCount, Allocator.TempJob);
+                    // 全頂点を true に設定
+                    for (int i = 0; i < vertexMask.Length; i++)
+                        vertexMask[i] = true;
+                    return (vertexMask, default);
+                },
+                VertexSelectionMode.AnyVertex,
+                submesh,
+                selectedPrimitives
+            );
+        }
+
+        /// <summary>
+        /// 対象 Renderer に属する全頂点を filtered[i] = true にする。
+        /// _invert が true の場合は逆に、対象外頂点を true にする。
+        /// </summary>
+        public void MarkFilteredVertices(Renderer renderer, Mesh mesh, bool[] filtered)
+        {
+            if (!IsTargetRenderer(renderer)) return;
+
+            for (int i = 0; i < filtered.Length; i++)
+            {
+                filtered[i] = true;
+            }
+        }
+
+        // ---- Equals / GetHashCode (共通) ----
+
+        public override bool Equals(object? obj)
+        {
+            return Equals(obj as IMeshSelector);
+        }
 
         public override int GetHashCode()
         {

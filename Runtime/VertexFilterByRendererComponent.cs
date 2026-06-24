@@ -21,7 +21,7 @@ namespace com.github.kvehub.vertex_filter_by_renderer
     [PublicAPI]
     [AddComponentMenu("Modular Avatar/Vertex Filters/MA Vertex Filter - By Renderer")]
     [HelpURL("https://modular-avatar.nadena.dev/docs/reference/reaction/mesh-cutter?lang=auto")]
-    public class VertexFilterByRendererComponent : AvatarTagComponent, IVertexFilterBehavior
+    public class VertexFilterByRendererComponent : AvatarTagComponent, IMeshSelectorBehavior
     {
         /// <summary>
         /// true のとき、対象 Renderer の子孫にある全 Renderer も包含してフィルタします。
